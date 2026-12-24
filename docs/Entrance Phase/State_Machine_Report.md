@@ -2,7 +2,9 @@
 
 ## Overview -
 
-### The entrance phase is governed by one controller state machine - the <b>Entrance Gate</b> - which owns the sequence from a vehicle approaching to the barrier closing behind it. It runs on the Rasberry Pi 3. 
+### The entrance phase is governed by one state machine -- the Entrance Gate -- which owns the sequence from the vehicle arriving on the weighing pad to the barrier closing behing it. It runs on a the Raspberry Pi 3 B+, because every transition it makes depends on bay state or the vehicle database, and both live on the Pi.
+
+## One smaller machine runs on the ESP32-S3: the Barrier Interlock. It exists because a close command must be held the instant the clearance beam breaks, and a reaction that waits for a serial round trip is a reaction that comes too late. It is named here because invariant 5 depends on it.
 
 ### Two other machines are touched but not owned here. The <b>Spot</b> machine makes its <b>FREE -> Reserved</b> transition on a command from this phase, and the <b>Vehicle</b> machine is created by this phase and handed on the parking phase. Both are defined in their own section; this document names only the transition the entrance causes.//
 
@@ -12,42 +14,40 @@
 
 | State | Meaning -> "right now the gate is..." |
 |---|---|
-| <b>IDLE</b> | Nothing at the gate. Barrier closed, LED red, Screen shows the default message. |
-| <b>APPROACHING</b> | Something has beedn detected in the lane but has not settled at the read position. |
-| <b>READING_TAG</b> | A vehicle is stopped at the reader. The system is attempting to read a tag. |
-| <b>IDENTIFYING</b> | A tag UID has been read. Camera capture and weight measurement are in progress; the record is being created or found. |
-| <b>ASSIGNING</b> | The vehicle is known. A free spot is being selected and reserved. |
-| <b>OPENING</b> | A spot is reserved. The barrier has been commanded open; LED green; screen shows the spot number. |
-| <b>WAITING_CLEARANCE</b> | Barrier open, vehicle passing through. |
-| <b>CLOSING</b> | Clearance confirmed. The barrier is being closed. |
-| <b>REFUSED_UNREADABLE</b> | No tag could be read within the attempt limit. Barrier shut, staff notified. |
-| <b>REFUSED_FULL</b> | The vehicle is identified but no spot is free. Barrier shut, screen shows <b>Car Park Full</b>. |
-
+| <b>IDLE</b> | Lane empty and in service. Barrier closed, lane LED green, driver status LED red, LCD showing the default message. The load cell is polled. |
+| <b>WEIGHING</b> | A load is on the pad and the running peak is being tracked. Lane LED red for the whole of the rest of the cycle. |
+| <b>POSITIONING</b> | Weight accepted as a vehicle. The driver has beenm asked to stop at the sign and teh ultrasonic is checking alignment. |
+| <b>READING_TAG</b> | A vehicle is correctly positioned, positioned LED green and the reader is being polled for a tag. |
+| <b>GRANTED</b> | A bay is reserved. LCD shows the bay number. driver status LED yellow, barrier commanded open. Waiting for the vehicle to reach the barrier. |
+| <b>PASSING</b> | The clearance beam is broken. The vehicle is under the barrier. |
+| <b>CLOSING</b> | The beam has restored. The barrier has been commanded close. |
+| <b>REFUSED</b> | The vehicle has been turned away and asked to leave. Carries a reason: <b>WEIGHT</b> or <b>UNREADABLE</b>. Waiting for the lane to clear. |
+| <b>REFUSED_FULL</b> | The vehicle is identified but no spot is free. LCD shows <b>Car Park Full</b>. Waiting for a bay to free or for the vehicle to leave. |
+| <b>OUT_OF_SERVICE</b> | A hard fault. Lane withdrawn from service, attendant notified. Waiting for a person. |
 
 ### <b>Initial state</b>: <b>IDLE</b>, entered at system start after initialisation.
 
 ### <b>Terminal state</b>: none. The gate cycles indefinitely.
 
-### <b>Why two refusal states and not one</b>
+### <b>Why REFUSED carries a reason instead of spliting into two states</b>
 
-#### <b>RESUSED_UNREADABLE</b> and <b>REFUSED_FULL</b> look like the same situation - barrier shut, car waiting - but they leave by different doors. <b>REFUSED_FULL</b> resolves on its own when any spot becomes <b>FREE</b>. <b>REFUSED_UNREADABLE</b> cannot resolve without a person.
+#### <b>RESUSED(WEIGHT)</b> and <b>REFUSED(UNREADABLE)</b> leave by exactly the same doors -- the lane clears and the gate resets, or the lane-clear timer expires and the gate goes out of service. By the rule below they are one state.
 
-#### <b>Rule applied here, and worth stating in the report:</b> if two situation leave by the same exit, they are one state with a reason field. If they leave by different exits, they are different states. Collapsing them would hide the fact that one is self-healing and one is not.
+#### <b>REFUSED_FULL</b> is separate because it leaves by a door the other two do not have: it resolves on its own when any bay becomes <b>FREE</b>. Nothing a driver or a timer does will make an unreadable tag readable, and no bay freeing will bring a rejected weight back into range.
 
-### <b>Why <u>DERADED</u> isnot a state -
+#### The rule applied here: if two situations leave by the same exits, they are one state with a reason field. If they leave by different exits, they are different states. Collapsing REFUSED_FULL into REFUSED would hide the fact that one is self-healing and one is not. Splitting WEIGHT from UNREADABLE would add a state that behaves identically to its twin.
 
-#### A load cell or camera fault does not change what the gate is doing - it changes how thoroughly it checks. Modelling it as a state would require a degraded twin of every state above, doubling the machine for no new behaviour.
+### <b>Why <u>DERADED</u> is not a state -
 
-### It is therefore a mode flag, not a state -
+#### A camera fault does not change what the gate is doing -- it changes how thoroughly it records. Modelling it as a state would need a degraded twin of every state above, doubling the machine for new new behaviour. It is a mode flag --
 
-| Flag | Set When | Effect |
+| Flag | Set false When | Effect |
 |---|---|---|
-| <b>WEIGHT_AVAILABLE</b> | false on HX711 fault | <b>IDENTIFYING</b> skips the weight step; record flagged <b>WEIGHT_UNKNOWN</b> |
-| <b>IMAGE_AVAILABLE</b> | false on camera fault | <b>IDENTIFYING</b> skips capture; record flagged <b>IMAGE_UNKNOWN |
+| <b>IMAGE_AVAILABLE</b> | The camera reports a capture error or returns no frame | The capture action is skipped; the session record is flagged <b>IMAGE_UNKNOWN</b> |
 
-### Both flags are owned by the Pi and cleared only by a successful read after a fault
+#### Owned by the Pi. Restored only by successful capture after a fault.
 
-<hr>
+#### 
 
 # 2. Events -
 
