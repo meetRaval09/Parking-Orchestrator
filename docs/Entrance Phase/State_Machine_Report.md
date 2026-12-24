@@ -47,52 +47,70 @@
 
 #### Owned by the Pi. Restored only by successful capture after a fault.
 
-#### 
+#### There is deliberately no <b>WEIGHT_AVAILABLE</b> flag. Weight is not an enrichment, it is the gate that separates a vehicle from an object, and it runs before identity exists. A gate with no weight reading cannot tell a car from a trolley, so a load cell or HX711 fault is a hard fault that takes a lane out of service -- not a degraded mode that lets vehicles through unweighed. This is the one place where the flag model does not apply, and it is worth stating because it is the obvious thing to get wrong. 
 
 # 2. Events -
 
+### Every event below originates outside the machine. Counter limits and range checks are <b>guards</b>, not events, and are listed separately.
+
 | ID | Event | Source |
 |---|---|---|
-| E1 | <b>Object_detected</b> | Ultrasonic below threshold |
-| E2 | <b>Object_cleared</b> | Ultrasonic above threshold |
-| E3 | <b>vehicle_settled</b> | Distance stable at read position for T. |
-| E4 | <b>tag_read(uid)</b> | Entrance RC522 |
-| E5 | <b>read_timeout</b> | No tag within T<subset>2</subset> |
-| E6 | <b>attempts_exhausted</b> | Attempt counter reached limit |
-| E7 | <b>identity_complete</b> | Record created and found |
-| E8 | <b>identity_failed</b> | Record lookup error |
-| E9 | <b>spot_reserved(n)</b> | Spot machine confirmed <b>FREE->RESERVED</b> |
-| E10 | <b>no_spot_free</b> | No spot in state <b>FREE</b> |
-| E11 | <b>clearance</b> | Entrance clearance beam broken, the restored |
-| E12 | <b>open_timeout</b> | No clearance within T<subset>3</subset> | 
-| E13 | <b>barrier_closed</b> | Servo reached closed position |
-| E14 | <b>spot_became_free</b> | Spot machine reported any spot -> <b>FREE</b> |
-| E15 | <b>staff_clear</b> | Staff reset the gate |
-| E16 | <b>sensor_fault(src) | HX711 or camera reported unavailable |
+| E1 | <b>load_detected</b> | HX711 sample above the arrival threshold |
+| E2 | <b>load_cleared</b> | HX711 samples back below the threshold -- the vehicle is fully off the pad |
+| E3 | <b>pad_timer_expired</b> | Load still on the pad after T<sub>pad</sub> |
+| E4 | <b>vehicle_in_window</b> | Ultrasonic distance inside the stop window |
+| E5 | <b>vehicle_outside_window</b> | Ultrasonic distance outside the stop window |
+| E6 | <b>tag_read(uid)</b> | Entrance RC522 returned the UID |
+| E7 | <b>tag_timer_expired</b> | No tag read within T<sub>tag</sub> |
+| E8 | <b>stop_window_cleared</b> | Ultrasonic reports the stop window empty |
+| E9 | <b>lane_cleared</b> | Pad and stop window both clear |
+| E10 | <b>lane_clear_timer_expired</b> | Lane not clear within T<sub>lane</sub> of a refusal |
+| E11 | <b>beam_broken</b> | Clearance beam interrupted |
+| E12 | <b>beam_restored</b> | Clearance beam restored after being broken | 
+| E13 | <b>barrier_timer_expired</b> | No <b>beam_broken</b> within T<sub>barrier</b> of commanding open |
+| E14 | <b>passage_timer_expired</b> | Beam broken but not restored within T<sub>pass</sub> |
+| E15 | <b>close_settled</b> | Close commanded and T<sub>settle</sub> elapsed. Assumed, not confirmed. |
+| E16 | <b>bay_became_free</b> | Bay machine reported any bay -> <b>FREE</b> |
+| E17 | <b>staff_clear</b> | Attendant cleared the fault and confirmed the lane empty |
+| E18 | <b>watchdog_expired</b> | Object in the lane for more than T<sub>watch</sub> with no load event |
+
+# Guards -
+
+| Guard | Reads |
+|---|---|
+| <b>peak ∈ [W_min, W_max]</b> | The running peak held in WEIGHING |
+| <b>pad_attempts < 3</b> | Pad entry counter |
+| <b>position_attempts < 5</b> | Alignment retry counter |
+| <b>claim succeeds</b> | Atomic check-and-claim across by that bay table. Succeeds only if some bay is FREE, and reserves it in the same operation |
+| <b>vehile still at the stop window</b> | Last Ultrasonic reading |
+
+#### The claim is deliberately a single atomic operation rather than a read followed by a write. Checking and reserving as two steps leaves the window in which two vehicles are given the same bay.
+
+# Timers -
+
+| Timer | Value | Bounds |
+|---|---|---|
+| T<sub>pad</sub> | 5 s | Time allowed for the vehicle to cross the pad |
+| T<sub>tag</sub> | 20 s | Wait for a tag once the vehicle is positioned |
+| T<sub>lane</sub> | 30 s | Wait for the lane to clear after a refusal |
+| T<sub>barrier</sub> | 30 s | Wait for the vehicle to reach the barrier after it opens |
+| T<sub>pass</sub> | 15 s | Wait for the beam to restore once broken |
+| T<sub>settle</sub> | measured | Servo travel plus margin |
+| T<sub>watch</sub> | 10 s | Object in the lane with no load event |
+
+#### Values are provisional and are justified in the timing section of the entrance documentation, not here.
 
 # 3. Transition Table -
 
 | No. | Current | Event | Guard | Action | Next |
 |---|---|---|---|---|---|
-| T1 | <b>IDLE</b> | E1 | --- | Start approach timer | <b>APPROACHING</b> |
-| T2 | <b>APPROACHING</b> | E3 | --- | <b>Attempts = 0</b>; screen <b>Present Tag</b> | <b>READING_TAG</b> |
-| T3 | <b>APPROACHING</b> | E2 | --- | Cancel timer | <b>IDLE</b> |
-| T4 | <b>READING_TAG</b> | E4 | --- | Hold UID | <b>IDENTIFYING</b> |
-| T5 | <b>READING_TAG</b> | E5 | <b>Attempts < limit | <b>Attempts + 1; screen <b>Try Again</b> | <b>READING_TAG</b> |
-| T6 | <b>READING_TAG</b> | E6 | --- | Notify staff; screen <b>Assistance Coming</b> | <b>REFUSED_UNREADABLE</b> |
-| T7 | <b>READING_TAG</b> | E2 | --- | Abandon | <b>IDLE</b> | 
-| T8 | <b>IDENTIFYING</b> | E7 | --- | Create or update record; status <b>PROCESSING</b> | <b>ASSIGNING</b> |
-| T9 | <b>IDENTIFYING</b> | E8 | --- | Notify staff | <b>REFUSED_UNREADABLE</b> |
-| T10 | <b>IDENTIFYING</b> | E16 | --- | Cleared the affected mode flag; flag the record; continue. | <b>IDENTIFYING</b> |
-| T11 | <b>ASSIGNING</b> | E9 | --- | Write <b>assigned spot = n; screen <b>Go To Spot n</b> | <b>OPENING</b> |
-| T12 | <b>ASSIGNING</b> | E10 | --- | Screen <b>Car Park Full</b> | <b>REFUSED_FULL</b> |
-| T13 | <b>OPENING</b> | E11 | --- | --- | <b>WAITING_CLEARANCE</b> |
-| T14 | <b>WAITING_CLEARANCE</b> | E11 | --- | Command close | <b>CLOSING</b> |
-| T15 | <b>WAITING_CLEARANCE</b> | E12 | --- | Command close; release reservation; spot -> <b>FREE</b> | 
-| T16 | <b>CLOSING</b> | E13 | --- | LED red; screen default; hand vehicle to parking phase | <b>IDLE</b> |
-| T17 | <b>REFUSED_FULL</b> | E14 | Vehicle still at gate | Re-enter assignment | <b>ASSIGNING</b> |
-| T18 | <b>REFUSED_FULL</b> | E2 | --- | Discard record | <b>IDLE</b> |
-| T19 | <b>REFUSED_UNREADABLE</b> | E15 | --- | Reset | <b>IDLE</b> |
+| T1 | <b>IDLE</b> | E1 | --- | Lane LED red; <b>peak := sample</b>; <b>pad_attempts := 0</b>; start T<sub>pad</sub> | <b>WEIGHING</b> |
+| T2 | <b>IDLE</b> | E18 | --- | Notifying attendant; log <b>FAULT_WATCHDOG</b> | <b>OUT_OF_SERVICE</b> |
+| T3 | <b>WEIGHING</b> | E2 | <b>peak ∈ [W_min, W_max] | LCD Stop At The Sign On Your Left; <b>position_attempts := 0</b> | <b>POSITIONING</b> |
+| T4 | <b>WEIGHING</b> | E2 | <b>peak ∈ [W_min, W_max] | LCD Please Exit The Entrance; log <b>REJECTED_WEIGHT</b>; start T<sub>lane</sub>; reason <b>:= WEIGHT</b> | <b>REFUSED</b> |
+| T5 | <b>WEIGHING</b> | E3 | <b>pad_attempts < 3</b> | <b>pad_attempts += 1</b>; LCD Drive Forward Slowly; restart T<sub>pad</sub> Peak is retained, not reset | <b>WEIGHING</b> |
+| T6 | <b>WEIGHING</b> | E3 | <b>pad_attempts >= 3</b> | Notify attendant; log <b>FAULT_PAD</b> | <b>OUT_OF_SERVICE</b> |
+
 
 ### T15 is the transition worth reading twice. A vehicle that is granted entry but never passes through must not keep a spot reserved. Without it, every abandoned approach permanently costs the car park one day.
 
