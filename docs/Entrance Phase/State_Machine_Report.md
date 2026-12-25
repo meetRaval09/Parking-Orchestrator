@@ -177,23 +177,47 @@
 
 #### Invariant 8 replaces the simpler claim that every state except IDLE has a timeout. That claim is false, and the three exceptions are the interesting part of the machine rather than an oversight.
 
-# 6. The Barrier Interlock (ESP32-S3)
+# 6. The Barrier Interlock (ESP32-S3) -
+
+#### a two-state machine on the controller, with no knowledge of bays, tags or sessions. 
+
+| State | Meaning |
+|---|---|
+| <b>CLOSED_PERMITTED</b> | The clearance beam is unbroken. A close command from the Pi is executed. |
+| <b>CLOSED_HELD</b> | The beam is broken. A close command is accepted and held, not executed. |
+
+| Current | Event | Action | Next |
+|---|---|---|---|
+| <b>CLOSED_PERMITTED</b> | <b>beam_broken</b> | If a close is in progress, stop and reverse to open | <b>CLOSE_HELD</b> |
+| <b>CLOSE_HLED</b> | <b>beam_restored</b> | Execute any held close command | <b>CLOSE_PERMITTED</b> |
+
+#### It exists for one reason: the serial round trip to the Pi is roughly 10 ms typical and 50 ms worst case. a barrier that begins closing and waits for the Pi to tell it to stop has already travelled. The rule is physical safety, so it lives on the board that owns the pin.
 
 # Failure and degraded behaviour -
 
-| Failure | Detection | Response | Entry still possible? |
-|---|---|---|---|
-| HX711/load cell | No valid reading within timeout | <b>WEIGHT_AVAILABLE = false</b>; record flagged <b>WEIGHT_UNKNOWN</b> | Yes |
-| Entrance camera | Capture error or no frame | <b>IMAGE_AVAILABLE = false</b>; record flagged <b>IMAGE_UNKNOWN</b> | Yes |
-| Entrance RFID reader | Attempts exhausted on every vehicle | <b>REFUSED_UNREADABLE</b>; staff notified | No |
-| Servo/barrier | No close confirmation within timeout | Gate out of service; staff notified | No |
-| Power loss | --- | Backup battery holds the servo. On restore the barrier position is unknown: command close, then <b>IDLE</b> | After re-init |
+| Failure | Detection | Class | Response | Entry still possible? |
+|---|---|---|---|---|
+| HX711 no response | DOUT never goes low within 200 ms | Hard | <b>OUT_OF_SERVICE</b> | No |
+| Load cell gauge open | Reading pinned at the rail across N samples | Hard | <b>OUT_OF_SERVICE</b> | No |
+| Ultrasonic dead | <b>pulseIn</b> returns 0 across N polls. The lane has a far wall, so a working sensor always returns something -- repeated zeros are a fault, not an empty lane | Hard | <b>OUT_OF_SERVICE</b> | No |
+| Clearance beam dead | Reads broken with the lane confirmed empty, or never breaks on a pass teh ultrasonic confirms | Hard | <b>OUT_OF_SERVICE</b>, barrier held open | No |
+| RC522 | Version register returns 0*00 or 0*FF instead of 0*91 or 0*92 | Hard | <b>OUT_OF_SERVICE</b> | No |
+| Camera | Capture error or no frame | Recoverable | <b>IMAGE_AVAILABLE := false</b>; record flagged <b>IMAGE_UNKNOWN</b> |
+| Servo | Not detectable. The servo is open-loop with no position feedback, so E15 is an assumption, not a confirmation | --- | Inferred only: commanded open and the beam never breaks -> T17. A limit switch on the barrier arm is what would make it measurable | --- |
+| Power loss | Not detectable in software. There is no voltage-sense line on the backup battery | --- | On restore the barrier position is unknown: command close, reinitialise, enter IDLE | After reinit |
 
-# Interaction with other machines -
+#### <b>Fail safe, not fail silent.</b> A dead sensor must never read as "all clear". This is why the ultrasonic and the clearance beam both have explicit dead-sensor detection rather than relying on the absence of a reading, and why E15 is marked as an assumption rather than quietly treated as confirmation.
 
-| This machine | Event in | Causes |
+#### The last two rows are the honest limits of the current build. Both are one wire away from being measurable -- a limit switch and a voltage divider -- and both are listed as open hardware decisions rather than presented as handled.
+
+# 8. Interaction With Other Machines -
+
+| This machine | Transition | Causes |
 |---|---|---|
-| <b>ASSIGNING -> OPENING</b> | T11 | Spot n: <b>FREE -> RESERVED</b> |
-| <b>WAITING_CLEARANCE -> CLOSING</b> on timeout | T15 | Spot n: <b>RESERVED -> FREE</b> |
-| <b>CLOSING -> IDLE</b> | T16 | Vehicle enters <b>PROCESSING</b>; control passes to the parking phase |
-| <b>REFUSED_FULL -> ASSIGNING</b> | T17 | Triggered by the spot machine reporting any spot -> <b>FREE</b> | 
+| <b>READING_TAG -> GRANTED</b> | T11 | Bay n: <b>FREE -> RESERVED</b>. Session record created, status <b>PROCESSING</b> |
+| <b>READING_TAG -> REFUSED_FULL</b> | T12 | Session record created, status <b>REJECTED_FULL</b>. No bay change |
+| <b>GRANTED -> IDLE</b> on abandonment or timeout | T16, T17 | Bay n: <b>RESERVED -> FREE</b>. Record status -> <b>ABANDONED</b> |
+| <b>REFUSED_FULL -> GRANTED</b> | T23 | Triggered by the bay machine reporting any bay -> <b>bay -> FREE</b>. Bay n: <b>FREE -> RESERVED</b> |
+| <b>REFUSED_FULL -> IDLE</b> | T24 | Record status -> <b>ABANDONED</b>. No bay change |
+| <b>CLOSING -> IDLE</b> | T20 | Session handed to the parking phase. Bay n stays RESERVED until the parking phase sees the vehicle arrive |
+| <b>Any -> OUT_OF_SERVICE</b> | T2, T6, T9, T19, T22 | No bay change. Any reservation held at the time is released by T25 on recovery | 
