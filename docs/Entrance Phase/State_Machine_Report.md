@@ -110,24 +110,48 @@
 | T4 | <b>WEIGHING</b> | E2 | <b>peak ∈ [W_min, W_max] | LCD Please Exit The Entrance; log <b>REJECTED_WEIGHT</b>; start T<sub>lane</sub>; reason <b>:= WEIGHT</b> | <b>REFUSED</b> |
 | T5 | <b>WEIGHING</b> | E3 | <b>pad_attempts < 3</b> | <b>pad_attempts += 1</b>; LCD Drive Forward Slowly; restart T<sub>pad</sub> Peak is retained, not reset | <b>WEIGHING</b> |
 | T6 | <b>WEIGHING</b> | E3 | <b>pad_attempts >= 3</b> | Notify attendant; log <b>FAULT_PAD</b> | <b>OUT_OF_SERVICE</b> |
+| T7 | <b>POSITIONING</b> | E4 | --- | Position LED green; start T<sub>tag</sub> | <b>READING_TAG</b> |
+| T8 | <b>POSITIONING</b> | E5 | <b>position_attempts < 5</b> | <b>position_attempts += 1</b>; LCD reposition instruction | <b>POSITIONING</b> |
+| T9 | <b>POSITIONING</b> | E5 | <b>position_attempts >= 5</b> | LCD Unable To Position; notify attendant; log <b>FAULT_ALIGNMENT</b> | <b>OUT_OF_SERVICE</b> |
+| T10 | <b>POSITIONING</b> | E9 | --- | Log <b>ABANDONED</b> (no UID); lane LED green | IDLE |
+| T11 | <b>READING_TAG</b> | E6 | <b>claim succeeds</b> | Create session records (UID, timestamp, peak weight, status <b>PROCESSING</b>); trigger capture; <b>assigned_bay := n</b>; bay n FREE -> RESERVED; LCD Go To Bay n; driver LED yellow; command barrier open; start T<sub>barrier</sub> | <b>GRANTED</b> |
+| T12 | <b>READING_TAG</b> | E6 | <b>claim fails</b> | Create session record (UID, timestamp, peak weight, status <b>REJECTED_FULL</b>); trigger capture; LCD Car Park Full | <b>REFUSED_FULL</b> |
+| T13 | <b>READING_TAG</b> | E7 | --- | LCD No Tag Detected -- Please Exit; log <b>REJECTED_TAG</b>; start T<sub>lane</sub>; reason <b>:= UNREADABLE</b> | <b>REFUSED</b> |
+| T14 | <b>READING_TAG</b> | E8 | --- | Log <b>ABANDONED</b> (no UID); lane LED green | <b>IDLE</b> |
+| T15 | <b>GRANTED</b> | E11 | --- | Cancel T<sub>barrier</sub>; start T<sub>pass</sub> | <b>PASSING</b> |
+| T16 | <b>GRANTED</b> | E8 | --- | Record status <b>:= ABANDONED</b> (record kept); bay n RESERVED -> FREE; command barrier close; lane LED green | <b>IDLE</b> |
+| T17 | <b>GRANTED</b> | E13 | --- | Record status <b>:= ABANDONED</b> (record kept); bay n RESERVED -> FREE; command barrier close; lane LED green | <b>IDLE</b> |
+| T18 | <b>PASSING</b> | E12 | --- | Command barrier close; start T<sub>settle</sub> | <b>CLOSING</b> | 
+| T19 | <b>PASSING</b> | E14 | --- | Hold the barrier open; notify attendant; log <b>FAULT_CLEARANCE</b> | <b>OUT_OF_SERVICE</b> |
+| T20 | <b>CLOSING</b> | E15 | --- | Driver LED red; LCD default; lane LED green; log <b>ADMITTED</b>; hand the session to the parking phase | <b>IDLE</b> |
+| T21 | <b>REFUSED</b> | E9 | --- | Lane LED green; LCD default | <b>IDLE</b> |
+| T22 | <b>REFUSED</b> | E10 | --- | Notify attendant | <b>OUT_OF_SERVICE</b> |
+| T23 | <b>REFUSED_FULL</b> | E16 | <b>vehicle still at the stop window</b> and <b>claim succeeds</b> | <b>assigned_bay := n</b>; bay n FREE -> RESERVED; record status <b>:= PROCESSING</b>; LCD Go To Bay n; driver LED yellow; command barrier open; start T<sub>barrier</sub> | <b>GRANTED</b> | 
+| T24 | <b>REFUSED_FULL</b> | E8 | --- | Record status <b>:= ABANDONED</b> (record kep); lane LED green | <b>IDLE</b> |
+| T25 | <b>OUT_OF_SERVICE</b> | E17 | Release any reservation still held; reset both counters; command barrier close; LCD default; lane LED green | <b>IDLE</b> |
 
+## T17 ans T19 are the two worth reading twice
 
-### T15 is the transition worth reading twice. A vehicle that is granted entry but never passes through must not keep a spot reserved. Without it, every abandoned approach permanently costs the car park one day.
+#### T17 releases a reservation for a vehicle that was granted entry and never arrived. Without it, every abandoned approach permanently costs the car park one bay -- four of these and the car park is full with nothing in it.
+
+#### T19 is the one transition that does not close not the barrier. Something is standing in the beam, and the safe response to an obstruction is to stop, not to complete the motion. Every other fault path closes; this one holds open and calls a person.
 
 ## Unexpected events -
 
-### Filling every state * event cell produce a 10 * 16 grid, most of it noise. The policy instead: 
+#### Filling every state * event cell produce a 10 * 16 grid, most of it noise. The policy instead: 
 
 #### <u>Any event not listed above is ignored and logged. It does not change state.</u>
 
-### Two exception, which are listed because ignoring them would be wrong -
+#### four cells are listed because ignoring them silently would be wrong -
 
 | Current | Event | Handling |
 |---|---|---|
-| <b>OPENING</b>,<b>WAITING_CLEARANCE</b>,<b>CLOSING</b> | E4 <b>tag_read</b> | Ignored. A second tag presented while a car is passing must not start a new entry sequence. | 
-| any | E16 <b>sensor_fault</b> | Clears the mode flag immediately, in any state. Does not change state. |
+| <b>GRANTEd</b>, <b>PASSING</b>, <b>CLOSING</b> | E6 <b>tag_read</b> | Ignored. a second tag presented while a vehicle is passing must not start a new entry sequence. |
+| <b>CLOSING</b> | E11 <b>beam_broken</b> | Not handled here. The Barrier Interlock on the ESP32-S3 holds the close while the beam is broken; this machine stays in CLOSING and the close completes when the beam restores. This is invariant 5, and it is enforced one layer below. |
+| <b>READING_TAG</b> | E6 with a UID already held | Ignored. The reader re-polls the same tag many times a second; only the first read of a cycle creates a record. |
+| any | Camera fault | Clears <b>IMAGE_AVAILABLE</b> immediately, in any state. Does not change state.
 
-### The grid was still checked cell by cell. The document records only the cells whose answer is not "ignore".
+### The grid was checked cell by cell. The document records only the cells whose answer is not "ignore".
 
 # 4. Diagram -
 
@@ -137,15 +161,23 @@
 
 # 5. Invariants -
 
-## True in every state, at all times :
+### True in every state, at all times :
 
-### 1. The barrier opens only when a spot is <b>RESERVED</b> for the vehicle at the gate.
-### 2. At most one vehicle is being processed at the gate at any movement.
-### 3. <b>FREE -> RESERVED</b> is the only entry into <b>RESERVED</b>, and only this phase commands it.
-### 4. No vehicle record exist without a tag UID.
-### 5. The barrier never closes while the clearance beam is broken - enforced on the Arduino, not by this machine.
-### 6. Every state except <b>IDLE</b> has a timeout. No state can be occupied indefinitely without an external event.
-### 7. Leaving <b>ASSIGNING</b> without reaching <b>CLOSING</b> release the reservation.
+#### 1. The barrier opens only when a bay is <b>RESERVED</b> for the vehicle at the gate.
+#### 2. At most one vehicle is processed at the gate at any movement, and the lane signal LED is red for the whole of that time.
+#### 3. <b>FREE -> RESERVED</b> is the only entry into <b>RESERVED</b>, and only this phase commands it.
+#### 4. No session record exist without a tag UID.
+#### 5. The barrier never closes while the clearance beam is broken - enforced by the Barrier, Interlock on the ESP32-S3, not by this machine.
+#### 6. Leaving GRANTED, PASSING or REFUSED_FULL without reaching CLOSING releases the reservation. T19 is the one path where the release is deferred -- the vehicle is stuck in the beam and may yet park, so the reservation is held until the attendant clears the fault and T25 releases it.
+#### 7. A session record is created at the tag read and is never deleted. An abandoned or rejected entry is a status change, not a deletion.
+#### 8. Every state has a bounded wait except three, which are unbounded by design:
+####        -> <b>IDLE</b> -- the idle poll. A car park with no cars waits forever, correctly.
+####        -> <b>OUT_OF_SERVICE</b> -- a fault hold must require a person. A timeout here would return a broken lane to service.
+####        -> <b>REFUSED_FULL</b> -- resolves only when a bay frees or the driver leaves. Both are external.
+
+#### Invariant 8 replaces the simpler claim that every state except IDLE has a timeout. That claim is false, and the three exceptions are the interesting part of the machine rather than an oversight.
+
+# 6. The Barrier Interlock (ESP32-S3)
 
 # Failure and degraded behaviour -
 
