@@ -2,13 +2,15 @@
 
 ## Convention 
 
-### Throughout this document, Pi means the Rasberry Pi Model B+, and Arduino means the Arduino Mega 2560 Rev3
+### Throughout this document, Pi means the Raspberry Pi Model B+, and Controller means the ESP32-S3 on an ESP32-S3-DevKitC-1 (N8 or N16 -- quad flash, no PSRAM).
 
-### Pin numbers are the Arduino digital pin numbers printed on the board, not the ATmega2560 port names.
+### Pin numbers are GPIO numbers, which on this board are also what is printed on the silkscreen. There is no separate Arduino-style numbering and no separate analog header. the ADC inputs are ordinary GPIOs.
 
-### A pin is listed once. If a component appears in more than one phase, it is allocated in the phase that owns it and cross-referenced elsewhere.
+### A pin is listed once. A bus shared by several phases is allocated in the shared section; a phase lists only the lines that belong to it alone.
 
-# Reserved System-Wide
+### Check every assignment below against the silkscreen on your own board before wiring. The DevKitC-1 exists in more than one revision and they are not identical -- see Trap 3.
+
+# Not Allocatable
 
 ## These are not allocatable to any phase.
 
