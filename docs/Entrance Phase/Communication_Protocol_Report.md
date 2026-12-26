@@ -99,67 +99,86 @@
 | <b>FAULT</b> | <b><device>,<code></b> | Device unavailable | none -- drives the Pi straight to <b>OUT_OF_SERVICE</b> |
 | <b>BOOT</b> | <b><fw></b> | Controller started or reset | none -- triggers <b>SYNC</b> | 
 
-### That last column is the point of the document. Every state machine event has exactly one protocol message that produces it, and every message maps to a state machine event or is explicitly marked as feeding one. A message with no event is dead protocol; an event with no message is a transition nothing can trigger. Both are bugs, and the table is how you find them.
+### <b>DIST</b> carries centimetres, not a verdict. The controller reports the raw distance and the Pi decides which xone it falls in, producing E4 <b>vehicle_in_window</b>, E5 <b>vehicle_outside_window</b> or E8 <b>stop_window_cleared</b>. The threshold lives on the Pi alone. If the controller also judged "in the window", the number would exist in two places and could disagree after a <b>CFG</b> that reached only one of them.
 
-## Two entrance events have no message, deliberately :
+### <b>SERVO ... SETTLED</b> is an assumption, not a confirmation. The MG90S is open-loop with no position feedback, so the controller cannot know the barrier arrived. The frame means only that a close was commanded and the settling time has passed. The ownership and state machine documents say the same, and this is the document where it would be easiest to quietly imply otherwise. a limit switch on the barrier arm is what would turn this into a real confirmation.
+
+### <b>FAULT</b> is always hard on this link. Every device the controller owns is one the lane cannot run without, so any <b>FAULT</b> takes the lane out of service. The one recoverable fault in the system -- the camera -- is on the Pi and reaches the orchestrator over Link 3, never over this one.
+
+### <b>That last column is the point of the document</b>
+
+### Every state machine event that crosses this link has exactly one protocol message that produces it, and every message maps to an event or is explicitly marked as producing none. A message with no event is dead protocol; an event with no message is a transition nothing can trigger. Both are bugs, and the table is how you find them.
+
+## Events with no message, deliberately :
 
 | Event | Source | Why not on this link |
 |---|---|---|
-| E9 <b>spot_reserved</b>, E10 <b>no_spot_free</b>, E14 <b>spot_became_free</b> | Pi- internal | Spot state lives on the Pi. These never cross the link. |
-| E15<b>staff_clear</b> | Operator | Out of band |
+| E3 <b>pad_timer_expired</b> | Pi- timer | T<sub>pad</sub> runs on the Pi, started by <b>LOAD,ON</b> |
+| E7 <b>tag_timer_expired</b> | Pi- timer | T<sub>tag</sub> runs on the Pi |
+| E9 <b>lane_cleared</b> | Pi, derived | Pad and stop window both clear -- the conjunction of <b>LOAD,OFF</b> and a <b>DIST</b> beyond the window. Neither sensor can answer it alone |
+| E10 <b>lane_clear_timer_expired</b> | Pi- timer | T<sub>lane</sub> |
+| E13 <b>barrier_timer_expired</b> | Pi- timer | T<sub>barrier</sub>, started when <b>SERVO,OPEN</b> is acked |
+| E14 <b>passage_timer_expired</b> | Pi- timer | T<sub>pass</sub> started by <b>BEAM,BROKEN</b> |
+| E16 <b>bay_became_free</b> | Pi- internal | Bay state lives on the Pi and never crosses the link |
+| E17 <b>staff_clear</b> | Operator | Out of band |
+| E18 <b>watchdog_expired</b> | Pi- timer | Measured against <b>DIST</b> with no <b>LOAD,ON</b> |
+
+### Seven of the nine are timers. That is the shape you want: the controller reports what the world did, and every deadline is judged by the side that owns the decision.
 
 # 1.4 Reliability 
 
 | Mechanism | Rule |
 |---|---|
-| Acknowledgement | Every frame is acked. <b>#<seq>,ACK*xx</b> or <b>#>seq, NAK, <reason>*xx</b>. |
+| Acknowledgement | Every frame is acked. <b>#<seq>,ACK*xx</b> or <b>#<seq>, NAK, <reason>*xx</b> |
 | Command timeout | 100 ms. No ack --> retransmit with the same <b>seq</b>. |
-| Retry limit | 3. Then the Pi raises <b>Fault</b> internally and marks the device unavailable |
+| Retry limit | 3. Then the sender declares the link suspect, not the device -- see below |
 | Duplicate detection | A receiver that sees a <b>seq</b> it has already acted on re-acks without acting again. |
-| Checksum failure | Silently dropped. The sender's timout handles it -- a NAL on a corrupt frame is unsafe, because the <b>seq</b> field may itself be corrupt. |
-| Event delivery | Arduino retransmit an unacked event up to 3 times at 100 ms. Events are the directionthat matters; a lost <b>TAG</b> is a car that never gets in. |
+| Checksum failure | Silently dropped. The sender's timout handles it -- a NAK on a corrupt frame is unsafe, because the <b>seq</b> field may itself be corrupt. |
+| Event delivery | The controller retransmit an unacked event up to 3 times at 100 ms. Events are the direction that matters; a lost <b>TAG</b> is a car that never gets in. |
+
+### Retry exhaustion and link loss are the same failure, 700 ms apart. Three retries at 100 ms exhaust at ~300 ms; the link-loss timer below fires at 1 s. Rather than have the Pi blame a device for what is actually a dead cable, retry exhaustion sets a link suspect flag and the Pi loss rule takes over. A device is only declared faulty by an explicit <b>FAULT</b> frame, which by definition arrived over a working link.
 
 ## Link loss -- no trafic in either direction for 1 second:
 
-| Barrier position when the link drops | Arduino does |
+| Barrier position when the link drops | Controller does |
 |---|---|
-| Closed | Stays closed. LED red, screen <b>Out of Service</b>. |
-| Open | Stays open. LED red, screen <b>Out of Service</b>. |
+| Closed | Stays closed. Lane LED red, driver LED red, LCD <b>Out of Service</b>. |
+| Open | Stays open. Lane LED red, driver LED red, LCD <b>Out of Service</b>. |
 
-### The barrier is never auto-closed on link loss. A closed barrier with no controller is an inconvenience; a barrier that closes on a car that may be underneath it is damage. The Arduino's own clearance-beam reflex is unaffected by thelink state, so if the car does pass, the barrier still closes correctly.
+### The barrier is never auto-closed on link loss. A closed barrier with no controller is an inconvenience; a barrier that closes on a car that may be underneath it is damage. The controller's own clearance-beam interlock is unaffected by link state, so if the car does pass, the barrier still closes correctly.
 
-### On restore, the Pi sends <b>SYNC</b> and rebuilds its picture from the Arduino's reply rather than assuming its pre-loss state still holds.
+### On restore the Pi sends <b>SYNC</b> and rebuilds its picture from the <b>STATE</b> reply rather than assuming its pre-loss state still holds. <b>STATE</b> reports barrier position as commanded, lane and driver LED colours, beam state and the running peak, as <b>KEY=VALUE</b> pairs. Barrier position is what was last commanded, not what was measured, for the reason given under <b>SERVO ... SETTLED</b>.
 
 # 1.5 Timing budget 
 
 | Step | Time |
 |---|---|
-| 40-byute frame on the wire at 115200 | = 3.5 ms. |
-| Arduino parse and act | < 1 ms |
+| 40-byute frame on the wire at 115200 | 3.47 ms. |
+| Controller parse and act | < 1 ms |
 | Ack frame back | = 2 ms. |
 | Pi scheduling jitter (non-realtime Linux) | 1-20 ms, occasionally more |
-| round trip, typical | = 10 ms |
-| Round trip, worst observed case to budget for | = 50 ms. |
+| Round trip, typical | = 10 ms |
+| Round trip, worst case to budget for | = 50 ms. |
 
-### This table is whi the ownership documents put two reflexes on the Arduino. A barrier closing at servo speed, or a carriage at 150 mm/s, moves a real distance in 50 ms. A stop that waits for this link is not a stop.
+### This table is why the ownership documents put two reflexes on the controller. A barrier moving at servo speed covers a real distance in 50 ms, and an obstruction does not wait for a round trip. A stop that waits for this link is not a stop.
 ### Everything else in the entrance phase tolerates 50 ms comfortably -- a driver does not notice an LED changing a twentieth of a second late.
 
-### Three documents, one claim, measured here. That cross-reference is worth making explicit in the text.
+### Three documents, one claim, measured here.
 
-# Link 2 -- Arduino <--> components
+# Link 2 -- Controller <--> components
 
 | Component | Bus | Settings | Notes |
 |---|---|---|---|
-| RC522 (entrance, 1 of 6) | SPI mode 0 | 1 MHz, CS per device, RST shared | Clock reduced from 4 MHz for cable length -- see below |
-| LCD screen | I<sup2</sup>>C | 100 kHz, address 0x27 (PCF8574 backpack) | Pins 20/21 on the Mega |
-| HX711 | Propritary 2-wire | 10 SPS, 24-bit, gain 128 | Clock bit-banged; not SPI despite appearances |
-| HC-SR04 ultrasonic | Digital | 10 µs trigger pulse; echo width % 58 = cm. | Blacking read = 25 ms worst case |
-| Serco | PWM | 50 Hz, 1.0-2.0 ms pulse | Hardware timer, not <bdelay()</b> |
+| RC522 (entrance, 1 of 6) | SPI mode 0 | 1 MHz, CS per device, RST shared | 3.3 V native -- no level shifter in this path. Clock reduced from 4 MHz for cable length, see below |
+| LCD 16*2 | I<sup2</sup>>C | 100 kHz, address 0x27 (PCF8574 backpack) | Backpack is 5 V, so a BSS138 converter sits on SDA and SCL. ESP32-S3 I<sub>2</sub>C pins are assignable -- the chosen pair is in the pin map, not fixed as on the Mega |
+| HX711 | Propritary 2-wire | 80 SPS (RATE tied high), 24-bit, gain 128 | Clock bit-banged; not SPI despite appearances. 10 SPS is too slow to catch the peak of a rolling pass |
+| HC-SR04P ultrasonic | Digital | 10 µs trigger pulse; echo width % 58 = cm | Blocking read up to = 25 ms. The P variant is the 3.3 V part |
+| MG90S Servo | PWM | 50 Hz, 1.0-2.0 ms pulse | Hardware LEDC channel, never <b>delay()</b> |
 | IR clerance beam | Digital | Active low, interrupt on change | Interrupt, not pulled -- that is the reflex |
 
-### On the 1 MHz SPI clock. Six readers spread across an 800 mm deck means runs of 400 mm or more on jumper wire. SPI reliability falls off with cable length long before the pin count becomes a problem. 1 MHz is still roughly a hundred times faster than the data demands. Lowering the clock is the cheapest mitigation; ribbon cable with interleaved ground is the next if it istn't rnough.
+### On the 1 MHz SPI clock. Six readers spread across a 600 mm deck means runs of 400 mm or more on jumper wire. SPI reliability falls off with cable length long before the pin count becomes a problem, 1 MHz is still roughly a hundred times faster than the data demands. Lowering the clock is the cheapest mitigation; ribbon cable with interleaved ground is the next if it istn't enough.
 
-### On the beam being an interrupt. Everything else here is polled in the main loop. The beam is the one input whose latency is part of a safety guarantee, so it gets an interrupt and the main loop never touches it. The protocol document is the right place to say so, because "interrupt, not polled" is a communication decision, not a wiring one.
+### On the beam being an interrupt. Everything else here is polled in the main loop. The beam is the one input whose latency is part of a safety guarantee, so it gets an interrupt and the main loop never touches it. The protocol document is the right place to say so, because "interrupt, not polled" is a communication decision, not a wiring one. On the ESP32-S3 any GPIO can carry an interrupt, so this costs nothing -- on the Mega it would have spent one of only four interrupt capable pins.
 
 
 # Link 3 -- Pi orchestrator <--> camera process
@@ -169,3 +188,11 @@
 | Transport | Unix domain socket, <b>/run/parking/camera.sock</b> |
 | Encoding | One JSON object per line |
 | Processes | Orchestrator (control) and camera (OpenCV) run separately |
+
+| Direction | Message | Meaning |
+|---|---|---|
+| Orchestrator -> camera | <b>{"cmd":"capture","session":"<uid>","seq":<n>}</b> | Capture and store an image against this session |
+| Camera -> orchestrator | <b>{"ok":true,"seq":<n>,"path":"<file>"}</b> | Stored |
+| Camera -> orchestrator | <b>{"ok":false,"seq":<n>,"err":"<code>"}</b> | Capture failed. Clears <b>IMAGE_AVAILABLE</b>; the record is flagged <b>IMAGE_UNKNOWN</b> |
+
+### The orchestrator never waits on a reply. Capture is fire-and-forget: the barrier does not depend on it, and a camera that blocks must not be able to hold a cat at the gate. Thatis the whole reason this is a separate process on a socket rather then a function call -- a stalled capture stalls one process, not the control loop.
