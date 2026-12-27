@@ -1,4 +1,4 @@
-<p align="center>
+<p align="center">
     <img src="docs/logo.png" alt="Parking Orchestrator" width="640">
 </p>
 
