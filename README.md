@@ -1,4 +1,6 @@
-# Parking Orchestrator
+<p align="center>
+    <img src="docs/logo.png" alt="Parking Orchestrator" width="640">
+</p>
 
 ## A four-bay automated car park, built as a physical bench model. RFID identity, weight-based vehicle classification, and camera-verified parking alignment.
 
