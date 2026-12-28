@@ -75,3 +75,25 @@
 |---|---|
 | Stuck broken | Reads broken while the lane is confirmed empty -- no load on the pad and the ultrasonic reading beyond the stop window |
 | Never breaks | No break recorded during a passage the ultrasonic confirmed |
+
+### a beam fault holds the barrier open. Every other hard fault closes the barrier before withdrawing the lane. This one must not, because the beam is the input the close interlock depends on, and a close commanded without a trustworthy beam is a close that could land on a vehicle. The barrier stays up until a person clears it.
+
+# LCD -- 16x2 via PCF8574
+
+### The check : the backpack either achnowledge its address (0x27) on the I<sub>2</sub>C bus or it does not. Probed at startup and after any write that fails to ACK.
+
+### Why a dead screen is a hard fault. It endangers nobody, but it removes the only written channel to the driver -- no position instruction, no bay number, no reason for a refusal. A barrier that opens and closes with no explanation is worse than a lane that is plainly out of service.
+
+# Camera -- Pi side, Link 3
+
+### The check : the camera process reports a capture error or returns no frame, as <b>{"ok":false,..}</b> on the socket.
+
+### The only recoverable fault that still admits a vehicle. Clears <b>IMAGE_AVAILABLE</b>, flags the session record <b>IMAGE_UNKNOWN</b>, and the entry continues. This is legitimate because the image is evidence after the fact, not a precondition: no decision in the state machine reads it, and the barrier never waits on it.
+
+# Serial link -- Link 1
+
+### Detection and behaviour are in §1.4 of the communication protocol report. In summary: retry exhaustion at ~300 ms sets a link suspect flag, no traffic in either direction for 1 s declares link loss, and the barrier is never auto-closed on link loss.
+
+### The important interaction with this document: a dead link is not a device fault. A device is declared faulty only by an explicit <b>FAULT</b> frame, which by definition arrived over a working link
+
+<hr>
