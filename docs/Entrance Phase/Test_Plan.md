@@ -136,3 +136,68 @@
 ### <b>Fail</b> -> the design does not collapse, it extends. a worse tail strengthens the argument that reflexes belong on the controller; it does not weaken it. If the 99.9th percentile is far above 50 ms, more logic moves down: the obvious next candidate is the position check, which currently costs a round trip per reading.
 
 ### Record the full distribution, not just the two numbers. Replace the estimates in the protocol report's timing table with the measured values and say they were measured.
+
+# T8 -- SPI reliability at 1 MHz over 400 mm
+
+### <b>Question</b>. Does the clock reduction from 4 MHz to 1 MHz actually buy reliable reads over the longest cable run on the deck?
+
+### <b>Method</b>. Ten thousand <b>VersionReg</b> reads from the furthest reader, with all six connected and the servo running.
+
+### <b>Pass</b>. Ten thousand correct values. <b>0x00</b> or <b>0xFF</b> is a failure, not noise -- those are the values the fault report uses to declare the reader dead, so an unreliable bus produces spurious hard faults.
+
+### <b>Fault</b> -> 500 kHz, then ribbbon cable with interleaved ground, in that order. Both are already named in the protocol report as the planned mitigations.
+
+# T9 -- I<sub>2</sub>C through the level converter
+
+### <b>Question</b>. Does the BSS138 hold up at 100 kHz with the PCF8574's pull-ups on the 5 V side?
+
+### <b>Method</b>. One thousand LCD writes. Count NACKs.
+
+### <b>Pass</b>. Zero NACKs.
+
+### <b>Fail</b> -> drop to 50 kHz. A level converter on an open-drain bus slows edges, the LCD has no latency requirement worth defending.
+
+# T10 -- Fault injection
+
+### <b>Question</b>. Does the fault report describe what the system actually does?
+
+### A fault report written and never exercised is a guess. This is the test that converts it into a claim.
+
+### <b>Method</b>. Induce each fault, confirm the expected code arrives on Link 1 within the stated window, and confirm the lane is withdrawn.
+
+| Induce | Expect | Within |
+|---|---|---|
+| Disconnect HX711 DOUT | <b>FAULT,HX711,NORESP</b> | 200 ms |
+| Short the load cell bridge | <b>FAULT,HX711,RAIL</b> | 200 ms |
+| Foul the plate, then tare | <b>FAULT,HX&!!,TARE</b> | after 3 attempts |
+| Disconnect RC522 MISO | <b>FAULT,RC522,NOVER</b> | at next self-test |
+| Cover the ultrasonic face | <b>FAULT,USOUND,NOECHO</b> | 5 poll periods |
+| Block the beam with the lane empty | <b>FAULT,BEAM,STUCKBRK</b> | immediate |
+| Disconnect the LCD SDA line | <b>FAULT,LCD,NOACK</b> | at next write |
+| Unplug the USB cable | Link loss behaviour, barrier does not move | 1 s |
+
+### <b>Pass</b>. Every row produces its code, and the barrier nehaves as the fault report says -- closed for every hard fault except the two <b>BEAM</b> codes, which hold it open.
+
+### The last row is the one to run twice, once with the barrier open and once with it closed. A barrier that closes on link loss is the failure this whole design is built to prevent, and it is the only test here where result is dangerous rather than merely incorrect.
+
+### <b>Fail</b> -> the faultreport is wrong, not the system. Correct the document from the observed behaviour.
+
+<hr>
+
+# What Is Not Tested, And Why
+
+| Not tested | Why |
+|---|---|
+| Barrier reached position | No feedback exist. T6 measures the time; nothing measures arrival. A limit switch would make it testable. |
+| LED failure | An LED failed open is indistinguishable from an LED commanded off without current sensing. |
+| Power loss | No voltage-sense line on the backup battery. The behaviour on restore can be tested; the detection cannot, because there is none. |
+
+### All three are listed as undetectable in the fault report. They are listed again here because a test plan that quietly omits them would imply coverage the build does not have.
+
+<hr>
+
+# Recording 
+
+### One file per test, committed beside the documents: the raw readings, the computed pass condition, the data, and a one-line verdict.
+
+### Raw numbers, not concluions. "T1 passed" os worth nothing in six months. The sweep that shows the standard deviation at each position is worth something, and it is what makes the stop-window boundaries in the state machine defensible rather than chosen.
