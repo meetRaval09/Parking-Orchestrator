@@ -97,3 +97,91 @@
 ### The important interaction with this document: a dead link is not a device fault. A device is declared faulty only by an explicit <b>FAULT</b> frame, which by definition arrived over a working link
 
 <hr>
+
+# 2. Undetectable Faults -
+
+### Started plainly, because a fault report that claims full coverage is not credible.
+
+| Components | Why it cannot be detected | What would make it measurable |
+|---|---|---|
+| Barrier servo | Open-loop. No position feedback of any kind, so <b>SERVO,SETTLED</b> is an assumption that the settling time has elapsed, not a confirmation of arrival. | A limit switch on the barrier arm, one per end of travel |
+| Lane signal LED | an LED failed open is indistinguishable from an LED commanded off. | Current sensing on the LED line |
+| Driver status LED | As above | As above |
+| Power loss | No voltage-sense line on the backup battery. Software cannot see the rail at all | A divider to an ADC pin -- GPIO 1 or 2 are free |
+
+### The servo is partially inferable. Commanded open, and the clearance beam never breaks within T<sub>barrier</sub> -> either the barrier did not lift or the driver did not move. The gate cannot tell which, which is why that path releases the reservation and resets rather than declaring a servo fault.
+
+### Of the two LED faults, only one matters. The driver status LED duplicates information the LCD also carries in words, so its failure degrades the experience. The lane signal LED does not: its whole job is to be visible from further back than the LCD is readable, and nothing else carries that message. It is the one undetectable failure in the system with a real consequence -- a second driver entering a lane that is already in a session -- and the watchdog is what catches the result.
+
+<hr>
+
+# 3. Startup Self-Test -
+
+### Run before <b>IDLE</b> is entered. The lane is not offered until every check passes. Any failure enters <b>OUT_OF_SERVICE</b> directly.
+
+| # | check | Pass condition |
+|---|---|---|
+| 1 | RC522 version register | <b>0x91</b> or <b>0x92</b> |
+| 2 | PCF8574 baddress probe | ACK at <b>0x27</b> |
+| 3 | HX711 responding | DOUT goes low within 200 ms |
+| 4 | Load cell tare | Within ±2 % of the stored calibration zero |
+| 5 | Ultrasonic | Returns a distance consistent with the far wall, not 0 |
+| 6 | Clearance beam | Reads clear with the lane empty |
+| 7 | Barrier | Commanded closed, settling time elapsed -- assumed, not verified |
+
+### Check 7 is listed with its limitation rather than omitted. a self-test that silently reports a pass it cannot verify is exactly the fail-silent behaviour this document exists to prevent.
+
+### The Pi runs checks 1-7 by commanding the controller and reading the replies, so a successful self-test also proves Link 1 is working. That is deliberate: it means there is no state in which the lane is in service but the link has never been exercised.
+
+<hr>
+
+# 4. Fault Code Catalogue -
+
+### The code carried by <b>FAULT,<device>,<code></b> on Link 1.
+
+| Device | Code | Meaning | Class |
+|---|---|---|---|
+| <b>HX711</b> | <b>NORESP</b> | DOUT never low within 200 ms | Hard |
+| <b>HX711</b> | <b>RAIL</b> | Reading pinned at <b>0x000000</b> or <b>0xFFFFFF</b>, 16 samples | Hard |
+| <b>HX711</b> | <b>TARE</b> | Tare outside tolerance after 3 attempts | Hard (after retries) |
+| <b>RC522</b> | <b>MOVER</b> | Version register returned <b>0x00</b> or <b>0xFF</b> | Hard |
+| <b>RC522</b> | <b>NOCOMM</b> | Three consecutive failed read attempts | Hard |
+| <b>USOUND</b> | <b>NOECHO</b> | Zero return across 5 polls | Hard |
+| <b>USOUND</b> | <b>FROZEN</b> | Reading unchanged across 5 polls despite a load event | Hard |
+| <b>BEAM</b> | <b>STUCKBRK</b> | Reads broken with the lane confirmed empty | Hard -- barrier held open |
+| <b>BEAM</b> | <b>NOBREAK</b> | No break during a confirmed passage | Hard -- barrier held open |
+| <b>LCD</b> | <b>NOACK</b> | PCF8574 did not acknowledge <b>0x27</b> | Hard |
+
+### The camera has no code on this link: it is on Link 3 and reports as JSON.
+
+<hr>
+
+# 5. What The Driver Sees -
+
+### Every message fits a 16x2 display. Line 1 is the state. line 2 is the instruction.
+
+| Situation | Line 1 | Line 2 |
+|---|---|---|
+| Self-test running | <b>Lane Starting Up</b> | <b>Please Wait</b> |
+| Any hard fault, attendant called | <b>Lane Out Of Use</b> | <b>Staff Notified</b> |
+| Tare retry in progress | <b>Lane Calibrating</b> | <b>Please Wait</b> |
+| Pad retry | <b>Move Forward</b> | <b>Drive Slowly</b> |
+| Unable to position after 5 attempts | <b>Cannot Position</b> | <b>Staff Notified</b> |
+
+### The driver is never told which component failed. "HX711 no response" tells a driver nothing they can act on, and a lane that displays part numbers reads as broken rather than maintained. The device and code go to the attendant and the lane event log; the driver gets the state and one instruction.
+
+<hr>
+
+# 6. Recovery -
+
+| Fault | Cleared by |
+|---|---|
+| Tare drift | A successful re-tare within tolerance |
+| Camera | A successful capture; <b>IMAGE_AVAILABLE</b> returns to true |
+| Link suspect | Any frame acked before the 1 s link-loss timer expires |
+| Link loss | Traffic resuming, followed by <b>SYNC</b> and a <b>STATE</b> reply |
+| every hard fault | <b>staff_clear</b> -- the attendant clears the fault and confirms the lane is empty, then the startup self-test runs again |
+
+### Recovery from a hard fault re-runs the self-test. It does not simply return to <b>IDLE</b>. The attendant's confirmation says the lane is empty; the self-test says the hardware works. Both are needed, and assuming the second from the first is how a lane returns to service still broken.
+
+### No hard fault clears on a timer. A timeout that returns a broken lane to service is worse than no recovery at all, because it converts a visible fault into an intermittent one.
